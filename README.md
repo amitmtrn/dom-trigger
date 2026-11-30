@@ -127,6 +127,75 @@ trigger.register('booking/submit', [{ type: 'dom', event: 'booking.submit' }], {
 Several flows may listen to the same event, each of them runs. Registering the same flow twice for one
 event throws.
 
+## Page-scoped flows
+
+Some flows should listen only while their page is mounted. Register them as *scoped*: the trigger knows
+them, but they do not listen until somebody holds a scope that selects them.
+
+```ts
+// main.tsx: flows under booking/ are scoped, every other flow listens from start() on
+trigger.registerModules(import.meta.glob('./flows/**/*.ts', { eager: true }), {
+  base: './flows',
+  registerFlows: true,
+  scoped: 'booking/', // true (all of them) | a flow id prefix | an array of flow ids | (flowId) => boolean
+});
+trigger.start();
+```
+
+```ts
+// when the booking page mounts
+const release = trigger.scope('booking/'); // a flow id prefix | an array of flow ids | (flowId) => boolean
+
+// when it unmounts
+release();
+```
+
+- `scope(selector)` only ever touches scoped flows. A flow that is not scoped listens from `start()`
+  to `stop()` whatever scopes come and go.
+- Scopes are counted per flow. With two overlapping holders (two components, or StrictMode's mount,
+  unmount, mount) the listeners stay until the last one releases. The selectors do not have to be equal:
+  `scope('booking/')` and `scope(['booking/submit'])` both hold `booking/submit`.
+- The last release removes the listeners of those flows and aborts their running and queued runs:
+  status `cancelled`, reason `AbortError` "flow scope released", exactly like `unregister`. The flows
+  stay registered and can be acquired again.
+- `release` is idempotent, calling it again does nothing.
+- `stop()` aborts the runs but keeps the counts: `start()` attaches the scoped flows that are held at
+  that moment, and only those. Acquiring and releasing while stopped (or before the first `start()`) works.
+- A scoped flow that is registered while a scope that selects it is held (a lazy chunk) joins that scope
+  and listens right away.
+- `unregister(flowId)` removes a scoped flow for good, held or not.
+- Concurrency, `input`, `onStatus`, `isRunning` and `getTarget` work as for any other flow.
+
+By hand, without a glob:
+
+```ts
+trigger.register('booking/submit', [{ type: 'dom', event: 'booking.submit' }], { input: schema, scoped: true });
+```
+
+In React the whole integration is one effect, see [React StrictMode](#react-strictmode).
+
+> `trigger.scope(selector)` is not the `scope` *option* of the constructor, which is the unsafe scope
+> object each run receives.
+
+### `resolveFlowModules`
+
+The helper `registerModules` uses to turn an eager `import.meta.glob` record into flow ids is exported,
+for code that needs the same ids (its own grouping, lazy registration, tooling):
+
+```ts
+import { resolveFlowModules } from '@codeinkit/dom-trigger';
+
+const entries = resolveFlowModules(import.meta.glob('./flows/**/*.ts', { eager: true }), './flows');
+// [{ flowId: 'booking/submit', module: { default, triggers?, input? } }, …]
+
+for (const { flowId, module } of entries) {
+  if (Array.isArray(module.triggers)) trigger.register(flowId, module.triggers, { input: module.input, scoped: isPage(flowId) });
+}
+```
+
+It computes the ids exactly like `flows.registerModules` (without `base`: relative to the longest directory
+common to all keys), skips modules without an array `default`, and throws for a lazy (not eager) glob.
+
 ## Concurrency
 
 What happens to an event that arrives while a run of the same flow for the same event is active:
@@ -146,8 +215,8 @@ are not affected.
 Every run has its own `AbortController`. Its signal is `ctx.signal` in every action, and flows checks it
 before every action, so a cancelled flow never continues with its next action.
 
-A run is cancelled when a newer event replaces it (`latest`), when its flow is unregistered, and on
-`stop()`. The abort reason is an `Error` named `AbortError` with the code `ABORT_ERR`. A cancelled run
+A run is cancelled when a newer event replaces it (`latest`), when its flow is unregistered, when the
+last scope of a [scoped flow](#page-scoped-flows) is released, and on `stop()`. The abort reason is an `Error` named `AbortError` with the code `ABORT_ERR`. A cancelled run
 gets the status `cancelled` at once and never reaches `onError`; whatever its flow still returns is ignored.
 
 To stop the work that is already under way, pass the signal on:
@@ -210,9 +279,10 @@ entry, the Node entry, or a test double.
 
 | method | |
 | --- | --- |
-| `register(flowId, triggers, { input }?)` | add the dom triggers of a registered flow. Returns its event names |
-| `registerModules(modules, { base, registerFlows }?)` | the same for an eager glob, with the flow ids of `flows.registerModules`. Returns `[{ flowId, events }]` |
-| `unregister(flowId)` | remove its triggers, abort its runs |
+| `register(flowId, triggers, { input, scoped }?)` | add the dom triggers of a registered flow. Returns its event names. `scoped: true`: it listens only while a scope holds it |
+| `registerModules(modules, { base, registerFlows, scoped }?)` | the same for an eager glob, with the flow ids of `flows.registerModules`. Returns `[{ flowId, events }]`, with `scoped: true` on the scoped ones. `scoped`: `true` or a selector |
+| `scope(selector)` | hold the scoped flows of a prefix, an array of flow ids or a predicate. Returns the idempotent release function, see [Page-scoped flows](#page-scoped-flows) |
+| `unregister(flowId)` | remove its triggers (scoped ones too), abort its runs |
 | `start()` | start listening. Returns `stop`. Calling it twice does not subscribe twice |
 | `stop()` | remove the listeners, abort every run. `start()` works again afterwards |
 | `isRunning(flowId?, event?)` | is a run active? |
@@ -244,6 +314,8 @@ emit(button, 'booking.sumbit', { slot: 3 });   // type error
 
 const off = listen(document, 'booking.created', ({ id }) => navigate(`/bookings/${id}`));
 ```
+
+The event map may be a type alias or an `interface`.
 
 Events are `bubbles: true, composed: true, cancelable: true`, so they cross shadow roots. A DomTrigger
 that handles an event calls `preventDefault()` on it, which is how `emit` knows: it returns `true` when
@@ -294,7 +366,7 @@ Importing the package touches no browser global, and nothing happens until you c
 
 - `start()` without a document does nothing and returns a no-op teardown.
 - `emitOnDocument()` and `createDomPort().emit()` return `false` without a document.
-- `register` and `registerModules` work anywhere.
+- `register`, `registerModules`, `scope` and `resolveFlowModules` work anywhere.
 
 So the same `main` module can run on the server and in the browser.
 
@@ -309,6 +381,20 @@ If it has to live in a component, return the teardown and it stays correct, `sta
 ```ts
 useEffect(() => trigger.start(), []);
 ```
+
+[Page-scoped flows](#page-scoped-flows) are safe in an effect as they are: scopes are counted and the
+release is idempotent, so a page-level wrapper is three lines.
+
+```tsx
+export function FlowScope({ prefix, children }: { prefix: string; children: ReactNode }) {
+  useEffect(() => trigger.scope(prefix), [prefix]);
+  return <>{children}</>;
+}
+```
+
+In StrictMode the effect runs, is cleaned up and runs again, synchronously: the scope is released and
+taken again before any event can arrive. A flow that was already running at that moment (only possible
+when no other holder exists) is cancelled by that release, as it would be by a real unmount.
 
 ## License
 
