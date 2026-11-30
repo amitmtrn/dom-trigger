@@ -93,6 +93,9 @@ export interface RegisterModulesOptions {
 
 export type EventMap = Record<string, unknown>;
 
+/** an event map as a type alias or as an interface (an interface has no index signature, so it is not an `EventMap`) */
+export type EventMapLike = object;
+
 /**
  * DOM event types of an event map, to augment `DocumentEventMap`:
  * `declare global { interface DocumentEventMap extends DomEventMap<AppEvents> {} }`

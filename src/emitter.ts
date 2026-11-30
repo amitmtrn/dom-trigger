@@ -1,5 +1,5 @@
 import { DEFAULT_PREFIX, assertEventName, getDocument } from './names.js';
-import type { EventMap } from './types.js';
+import type { EventMap, EventMapLike } from './types.js';
 
 /** the CustomEvent constructor of the target's own realm (iframes), else the global one, else none (SSR) */
 function customEventCtor(target: EventTarget): typeof CustomEvent | undefined {
@@ -21,7 +21,7 @@ function dispatch(target: EventTarget | undefined, prefix: string, name: string,
   return !target.dispatchEvent(new Ctor(prefix + name, { detail, bubbles: true, composed: true, cancelable: true }));
 }
 
-export interface Emitter<M extends EventMap> {
+export interface Emitter<M extends EventMapLike> {
   /** dispatch `prefix + name` on `target`, bubbling up to the document. True when a DomTrigger handled it */
   emit<K extends keyof M & string>(target: EventTarget, name: K, detail: M[K]): boolean;
   /** same on the document. False, without throwing, when there is no document (SSR) */
@@ -30,7 +30,7 @@ export interface Emitter<M extends EventMap> {
   listen<K extends keyof M & string>(target: EventTarget, name: K, fn: (detail: M[K], event: CustomEvent<M[K]>) => void): () => void;
 }
 
-export function createEmitter<M extends EventMap = EventMap>(opts: { prefix?: string } = {}): Emitter<M> {
+export function createEmitter<M extends EventMapLike = EventMap>(opts: { prefix?: string } = {}): Emitter<M> {
   const prefix = opts.prefix ?? DEFAULT_PREFIX;
 
   return {
@@ -48,7 +48,7 @@ export function createEmitter<M extends EventMap = EventMap>(opts: { prefix?: st
   };
 }
 
-export interface DomPort<M extends EventMap> {
+export interface DomPort<M extends EventMapLike> {
   emit<K extends keyof M & string>(name: K, detail: M[K]): boolean;
 }
 
@@ -57,7 +57,7 @@ export interface DomPort<M extends EventMap> {
  * happened: `unsafe.dom.emit('booking.created', { id })`. Dispatches on `target` (default: the
  * document, resolved on every emit). The target lives in the closure, so freezing the port is safe.
  */
-export function createDomPort<M extends EventMap = EventMap>(opts: { target?: EventTarget; prefix?: string } = {}): DomPort<M> {
+export function createDomPort<M extends EventMapLike = EventMap>(opts: { target?: EventTarget; prefix?: string } = {}): DomPort<M> {
   const prefix = opts.prefix ?? DEFAULT_PREFIX;
 
   return {
