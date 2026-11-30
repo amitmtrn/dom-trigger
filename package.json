@@ -1,0 +1,63 @@
+{
+  "name": "@codeinkit/dom-trigger",
+  "version": "0.1.0-alpha.0",
+  "description": "DOM CustomEvent trigger for @codeinkit/flows: run UI flows from `flows:domain.verb` events dispatched on the document.",
+  "license": "MIT",
+  "author": "codeinkit dev team",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/amitmtrn/dom-trigger.git"
+  },
+  "bugs": {
+    "url": "https://github.com/amitmtrn/dom-trigger/issues"
+  },
+  "homepage": "https://github.com/amitmtrn/dom-trigger#readme",
+  "keywords": [
+    "flows",
+    "trigger",
+    "dom",
+    "customevent",
+    "ui"
+  ],
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "clean": "node scripts/clean.cjs",
+    "build": "npm run clean && tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && node scripts/postbuild.cjs",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.test.json",
+    "test": "jest",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
+  },
+  "peerDependencies": {
+    "@codeinkit/flows": "^4.0.0-alpha.1"
+  },
+  "devDependencies": {
+    "@codeinkit/flows": "4.0.0-alpha.1",
+    "@codeinkit/flows-hoa": "0.2.0-alpha.0",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.10.0",
+    "jest": "^29.7.0",
+    "jest-environment-jsdom": "^29.7.0",
+    "ts-jest": "^29.2.5",
+    "typescript": "^5.6.3"
+  }
+}
