@@ -9,6 +9,7 @@ export type {
   DomTriggerOptions,
   EventMap,
   ExecuteOptions,
+  FlowSelector,
   FlowsLike,
   RegisterModulesOptions,
   RegisterOptions,
