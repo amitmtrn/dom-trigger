@@ -1,6 +1,6 @@
 {
   "name": "@codeinkit/dom-trigger",
-  "version": "0.1.0-alpha.0",
+  "version": "0.2.0-alpha.0",
   "description": "DOM CustomEvent trigger for @codeinkit/flows: run UI flows from `flows:domain.verb` events dispatched on the document.",
   "license": "MIT",
   "author": "codeinkit dev team",

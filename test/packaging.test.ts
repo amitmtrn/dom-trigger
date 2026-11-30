@@ -13,7 +13,7 @@ function node(args: string[]): string {
   return execFileSync(process.execPath, args, { cwd: root, encoding: 'utf8' }).trim();
 }
 
-const EXPORTS = ['DEFAULT_PREFIX', 'DomTrigger', 'EVENT_NAME_RE', 'createDomPort', 'createEmitter', 'isEventName'];
+const EXPORTS = ['DEFAULT_PREFIX', 'DomTrigger', 'EVENT_NAME_RE', 'createDomPort', 'createEmitter', 'isEventName', 'resolveFlowModules'];
 
 // what a consumer does on the server: import, register, start (no-op), run against an EventTarget
 const SMOKE = `

@@ -69,9 +69,14 @@ export interface DomTriggerOptions {
   runId?: () => string;
 }
 
+/** picks flows: a flow id prefix (`'booking/'`), an array of flow ids, or a predicate */
+export type FlowSelector = string | ReadonlyArray<string> | ((flowId: string) => boolean);
+
 export interface RegisterOptions {
   /** validates (and may transform) the event's `detail` before the flow runs */
   input?: SchemaLike;
+  /** only listen while a `trigger.scope(selector)` that selects this flow is held. Default `false` */
+  scoped?: boolean;
 }
 
 export interface RegisterModulesOptions {
@@ -79,9 +84,17 @@ export interface RegisterModulesOptions {
   base?: string;
   /** also call `flows.registerModules(modules, { base })` */
   registerFlows?: boolean;
+  /**
+   * `true`: every flow of the glob only listens while a `trigger.scope(selector)` holds it.
+   * A selector: only the flows it selects are scoped, the others listen as usual. Default `false`
+   */
+  scoped?: boolean | FlowSelector;
 }
 
 export type EventMap = Record<string, unknown>;
+
+/** an event map as a type alias or as an interface (an interface has no index signature, so it is not an `EventMap`) */
+export type EventMapLike = object;
 
 /**
  * DOM event types of an event map, to augment `DocumentEventMap`:

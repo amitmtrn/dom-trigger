@@ -4,6 +4,7 @@ import type {
   Concurrency,
   DomTriggerData,
   DomTriggerOptions,
+  FlowSelector,
   FlowsLike,
   RegisterModulesOptions,
   RegisterOptions,
@@ -20,6 +21,8 @@ interface Entry {
   event: string;
   concurrency: Concurrency;
   input?: SchemaLike;
+  /** attached because a scope holds its flow, removed again on the last release */
+  scoped: boolean;
   /** active runs: running, or waiting in `queue` */
   runs: Set<Run>;
   queue: Run[];
@@ -35,6 +38,33 @@ interface Run {
 }
 
 type ParsedTrigger = Pick<Entry, 'event' | 'concurrency'>;
+
+/** a flow registered with `scoped`: known, and listening only while `holders > 0` */
+interface ScopedFlow {
+  triggers: Array<ParsedTrigger & { input?: SchemaLike }>;
+  /** the acquired scopes that select this flow */
+  holders: number;
+}
+
+/** one acquired `scope(selector)` that was not released yet */
+interface ScopeHold {
+  matches(flowId: string): boolean;
+  /** the scoped flows it holds */
+  held: Set<string>;
+}
+
+function toMatcher(selector: unknown, what: string): (flowId: string) => boolean {
+  if (typeof selector === 'string') return (flowId) => flowId.indexOf(selector) === 0;
+  if (typeof selector === 'function') return (flowId) => !!(selector as (flowId: string) => unknown)(flowId);
+
+  if (Array.isArray(selector) && selector.every((id) => typeof id === 'string')) {
+    const ids = new Set<string>(selector);
+
+    return (flowId) => ids.has(flowId);
+  }
+
+  throw new TypeError(`dom-trigger: ${what} must be a flow id prefix, an array of flow ids or a function`);
+}
 
 function abortError(message: string): Error {
   return Object.assign(new Error(message), { name: 'AbortError', code: 'ABORT_ERR' });
@@ -119,6 +149,10 @@ export class DomTrigger {
   /** active runs by runId */
   private readonly runs = new Map<string, Run>();
   private readonly statusListeners = new Set<(status: RunStatus) => void>();
+  /** flows registered with `scoped`, by flow id */
+  private readonly scopedFlows = new Map<string, ScopedFlow>();
+  /** the scopes that are acquired right now */
+  private readonly holds = new Set<ScopeHold>();
   /** set while started */
   private target: EventTarget | undefined;
   private listeners: AbortController | undefined;
@@ -133,53 +167,87 @@ export class DomTrigger {
     this.prefix = options.prefix ?? DEFAULT_PREFIX;
   }
 
-  /** add the dom triggers of an already registered flow. Returns the event names it now listens to */
+  /**
+   * add the dom triggers of an already registered flow. Returns the event names it now listens to.
+   * With `{ scoped: true }` it only listens while a `scope()` that selects it is held.
+   */
   register(flowId: string, triggers: ReadonlyArray<TriggerDef | unknown>, opts: RegisterOptions = {}): string[] {
     const parsed = parseTriggers(flowId, triggers, opts.input);
 
     this.assertNew(flowId, parsed);
-    return this.add(flowId, parsed, opts.input);
+
+    if (!opts.scoped) return this.add(flowId, parsed, opts.input);
+
+    return this.addScoped(flowId, parsed, opts.input, this.holdsOf(flowId));
   }
 
   /**
    * register the dom triggers of every flow module of an eager glob:
    * `registerModules(import.meta.glob('./flows/**\/*.ts', { eager: true }), { base: './flows', registerFlows: true })`.
    * Flow ids are computed exactly like `flows.registerModules` does. Nothing is registered when a module is invalid.
+   * `scoped: true` registers all of them as scoped, a selector (prefix, flow ids or predicate) only the flows
+   * it selects: those listen only while a `scope()` holds them, and have `scoped: true` in the result.
    */
-  registerModules(modules: Record<string, unknown>, opts: RegisterModulesOptions = {}): Array<{ flowId: string; events: string[] }> {
+  registerModules(modules: Record<string, unknown>, opts: RegisterModulesOptions = {}): Array<{ flowId: string; events: string[]; scoped?: boolean }> {
+    const { scoped } = opts;
+    const isScoped = scoped === undefined || typeof scoped === 'boolean' ? () => scoped === true : toMatcher(scoped, 'the scoped option');
     const seen = new Set<string>();
     const plan = resolveFlowModules(modules, opts.base).map(({ flowId, module }) => {
       const parsed = parseTriggers(flowId, module.triggers === undefined ? [] : module.triggers, module.input);
 
       this.assertNew(flowId, parsed, seen);
-      return { flowId, parsed, input: parsed.length > 0 ? (module.input as SchemaLike | undefined) : undefined };
+
+      return {
+        flowId,
+        parsed,
+        input: parsed.length > 0 ? (module.input as SchemaLike | undefined) : undefined,
+        // user predicates run here, before anything is registered, so a throwing one registers nothing
+        holds: parsed.length > 0 && isScoped(flowId) ? this.holdsOf(flowId) : undefined,
+      };
     });
 
     if (opts.registerFlows && typeof this.flows.registerModules === 'function') {
       this.flows.registerModules(modules, opts.base === undefined ? {} : { base: opts.base });
     }
 
-    return plan.map(({ flowId, parsed, input }) => ({ flowId, events: this.add(flowId, parsed, input) }));
+    return plan.map(({ flowId, parsed, input, holds }) =>
+      holds ? { flowId, events: this.addScoped(flowId, parsed, input, holds), scoped: true } : { flowId, events: this.add(flowId, parsed, input) },
+    );
   }
 
-  /** remove the triggers of a flow, abort its running and queued runs, drop the listeners nobody needs any more */
+  /** remove the triggers of a flow (scoped ones too), abort its running and queued runs, drop the listeners nobody needs any more */
   unregister(flowId: string): void {
-    for (const [event, list] of [...this.entries]) {
-      const removed = list.filter((entry) => entry.flowId === flowId);
+    this.scopedFlows.delete(flowId);
+    this.holds.forEach((hold) => hold.held.delete(flowId));
+    this.remove((entry) => entry.flowId === flowId, 'flow unregistered');
+  }
 
-      if (removed.length === 0) continue;
+  /**
+   * hold the scoped flows a selector picks: a flow id prefix (`'booking/'`), an array of flow ids, or a predicate.
+   * They listen while at least one scope holds them. Returns the release function (idempotent): the last release
+   * of a flow removes its listeners and aborts its running and queued runs (status `cancelled`).
+   * Flows that are not scoped are never affected. A scoped flow registered later joins the scopes that select it.
+   * Works while stopped too: `start()` attaches the scoped flows that are held at that moment.
+   */
+  scope(selector: FlowSelector): () => void {
+    const matches = toMatcher(selector, 'the scope selector');
+    const hold: ScopeHold = { matches, held: new Set() };
 
-      const kept = list.filter((entry) => entry.flowId !== flowId);
-
-      if (kept.length > 0) {
-        this.entries.set(event, kept);
-      } else {
-        this.entries.delete(event);
-        if (this.target) this.target.removeEventListener(this.prefix + event, this.onEvent);
-      }
-
-      removed.forEach((entry) => this.cancelRuns(entry, 'flow unregistered'));
+    for (const flowId of this.scopedFlows.keys()) {
+      if (matches(flowId)) hold.held.add(flowId);
     }
+
+    this.holds.add(hold);
+    hold.held.forEach((flowId) => this.acquire(flowId));
+
+    return () => {
+      if (!this.holds.delete(hold)) return;
+
+      const held = [...hold.held];
+
+      hold.held.clear();
+      held.forEach((flowId) => this.release(flowId));
+    };
   }
 
   /**
@@ -245,7 +313,9 @@ export class DomTrigger {
   private assertNew(flowId: string, parsed: ParsedTrigger[], seen?: Set<string>): void {
     for (const { event } of parsed) {
       const key = `${flowId}\n${event}`;
-      const registered = (this.entries.get(event) || []).some((entry) => entry.flowId === flowId);
+      const scoped = this.scopedFlows.get(flowId);
+      const registered =
+        (this.entries.get(event) || []).some((entry) => entry.flowId === flowId) || (!!scoped && scoped.triggers.some((t) => t.event === event));
 
       if (registered || (seen && seen.has(key))) {
         throw new Error(`dom-trigger: flow "${flowId}" already listens to "${event}"`);
@@ -254,9 +324,76 @@ export class DomTrigger {
     }
   }
 
-  private add(flowId: string, parsed: ParsedTrigger[], input: SchemaLike | undefined): string[] {
+  /** the acquired scopes a scoped flow that is about to be registered joins */
+  private holdsOf(flowId: string): ScopeHold[] {
+    return [...this.holds].filter((hold) => hold.matches(flowId));
+  }
+
+  private addScoped(flowId: string, parsed: ParsedTrigger[], input: SchemaLike | undefined, holds: ScopeHold[]): string[] {
+    if (parsed.length === 0) return [];
+
+    let flow = this.scopedFlows.get(flowId);
+
+    if (!flow) {
+      flow = { triggers: [], holders: 0 };
+      this.scopedFlows.set(flowId, flow);
+
+      // a known scoped flow is already held by every scope that selects it
+      for (const hold of holds) {
+        if (!this.holds.has(hold) || hold.held.has(flowId)) continue;
+
+        hold.held.add(flowId);
+        flow.holders += 1;
+      }
+    }
+
+    flow.triggers.push(...parsed.map((p) => ({ ...p, input })));
+    if (flow.holders > 0) this.add(flowId, parsed, input, true);
+
+    return parsed.map((p) => p.event);
+  }
+
+  private acquire(flowId: string): void {
+    const flow = this.scopedFlows.get(flowId);
+
+    if (!flow) return;
+
+    flow.holders += 1;
+    if (flow.holders === 1) flow.triggers.forEach((t) => this.add(flowId, [t], t.input, true));
+  }
+
+  private release(flowId: string): void {
+    const flow = this.scopedFlows.get(flowId);
+
+    if (!flow) return;
+
+    flow.holders -= 1;
+    if (flow.holders === 0) this.remove((entry) => entry.scoped && entry.flowId === flowId, 'flow scope released');
+  }
+
+  /** drop the matching entries, the listeners nobody needs any more, and abort their runs */
+  private remove(match: (entry: Entry) => boolean, message: string): void {
+    for (const [event, list] of [...this.entries]) {
+      const removed = list.filter(match);
+
+      if (removed.length === 0) continue;
+
+      const kept = list.filter((entry) => !match(entry));
+
+      if (kept.length > 0) {
+        this.entries.set(event, kept);
+      } else {
+        this.entries.delete(event);
+        if (this.target) this.target.removeEventListener(this.prefix + event, this.onEvent);
+      }
+
+      removed.forEach((entry) => this.cancelRuns(entry, message));
+    }
+  }
+
+  private add(flowId: string, parsed: ParsedTrigger[], input: SchemaLike | undefined, scoped = false): string[] {
     for (const { event, concurrency } of parsed) {
-      const entry: Entry = { flowId, event, concurrency, input, runs: new Set(), queue: [] };
+      const entry: Entry = { flowId, event, concurrency, input, scoped, runs: new Set(), queue: [] };
       const list = this.entries.get(event);
 
       if (list) {
